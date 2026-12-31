@@ -100,7 +100,7 @@ Lesson `blocks` in `src/data/foundations.js` can be `p`, `list`, `steps`, `table
 
 1. Add its content to `src/data/labs.js` (or a new data module) and extend `scripts/validate.mjs`.
 2. Write a `viewX()` function in `main.js` and register it in `ROUTES`.
-3. Add any `ACTIONS`, and a `localStorage` key if it saves progress.
+3. Add any `ACTIONS`, and a `localStorage` key if it saves progress. Add the key and the shape of its value to `PROGRESS_KEYS` in `lib/backup.js`, so the backup file includes it.
 4. Add a tile in `labTiles()` and, if it earns XP, include it in `totalXP()` in `src/lib/core.js` (and its unit test).
 5. Add styles to `components.css` using the existing tokens.
 6. Add the route to `ROUTES` in `tests/e2e/fixtures.js` and write a spec for its main interaction.

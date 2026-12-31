@@ -12,6 +12,7 @@ import { portfolioProjects, decompPhases, decompRubric, decompPrompts, outlinePa
 import { esc, pad, pct, cleanTitle, todayKey, searchMatcher, XP, rankFor, totalXP as totalXPFor, SIM_START, gradeFor, simScore, applyImpact, fmtClock, phaseAt as phaseAtFor } from './lib/core.js';
 import { qHref, practiceFor, topicsFor, learnFor as learnForProgress, projectFor as projectForProgress, projectDone as projectDoneFor, topicById, resById } from './lib/journey.js';
 import { LESSON_DIAGRAMS, renderDeploymentPipelineSvg, renderJourneyTransitSvg, renderSimulatorArchitectureSvg, renderCaseArchitectureSvg, renderPlaybookPipelineSvg } from './lib/diagrams.js';
+import { PROGRESS_KEYS, isSaved, makeBackup, parseBackup, describeProgress } from './lib/backup.js';
 
 /* ==========================================================================
    0. EXTERNAL LINKS
@@ -81,7 +82,8 @@ const store = {
   }
 };
 
-const state = {
+// Everything a learner makes. Read again after a restore or a reset.
+const loadProgress = () => ({
   role: experienceLevels[store.get('fde_role', '')] ? store.get('fde_role') : 'entry',
   onboarded: store.get('fde_onboarded', false),
   target: store.get('fde_target', null),
@@ -99,6 +101,10 @@ const state = {
   storiesAwarded: store.get('fde_stories_awarded', {}),
   readRes: store.get('fde_resources', {}),   // { resourceId: true }
   checks: store.get('fde_checks', {}),       // { checkId: { pick, correct } } — first answer is final
+});
+
+const state = {
+  ...loadProgress(),
   // session-only UI state
   libTopic: 'all',
   libLevel: 'all',
@@ -116,6 +122,31 @@ const state = {
   qLevel: 'all',
   diagrams: {}                               // { diagramName: selected value }
 };
+
+const savedProgress = () => Object.fromEntries(Object.keys(PROGRESS_KEYS).map((key) => [key, unsaved.has(key) ? unsaved.get(key) : store.get(key)]).filter(([key, value]) => isSaved(key, value)));
+
+// Swaps all progress at once. If the browser cannot save the new one, the old one is put back.
+function replaceProgress(progress) {
+  clearTimeout(saveTimer);
+  const keys = Object.keys(PROGRESS_KEYS);
+  const write = (textFor) => {
+    keys.forEach((key) => localStorage.removeItem(key)); // first, so there is room for the new values
+    keys.filter((key) => textFor(key) != null).forEach((key) => localStorage.setItem(key, textFor(key)));
+  };
+  let before;
+  try {
+    before = Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)]));
+    write((key) => JSON.stringify(progress[key]));
+  } catch {
+    if (before) write((key) => before[key]);
+    return false;
+  }
+  keys.forEach((key) => unsaved.delete(key)); // or the next save would write the old values back
+  showSaveNotice();
+  stopTickerOnly();
+  Object.assign(state, loadProgress(), { sim: null, drillTimer: null, revealTwist: {}, openStations: {}, onboard: null, quizIndex: 0 });
+  return true;
+}
 
 function persist(key, stateKey) { store.set(key, state[stateKey]); }
 
@@ -861,6 +892,16 @@ function viewJourney() {
         <ol class="route mt-24">
           ${prog.stations.map(stationHtml).join('')}
         </ol>
+        <section class="panel mt-24" aria-labelledby="dataTitle">
+          <div class="panel-title" id="dataTitle">Your data</div>
+          <p class="muted">Everything you do here is kept only in this browser. Safari can delete it if you do not use the site for 7 days.</p>
+          <div class="btn-row mt-16">
+            <button class="btn btn-secondary btn-sm" type="button" data-action="data-download" data-key="data-download">Download backup</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="data-restore" data-key="data-restore">Restore from file</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="data-reset" data-key="data-reset">Reset progress</button>
+          </div>
+          <input type="file" id="restoreFile" accept=".json,application/json" aria-label="Backup file" hidden>
+        </section>
       </section>
     </div></div>`
   };
@@ -1825,7 +1866,7 @@ function viewStories() {
     title: 'Story bank',
     html: `<div class="container">${crumbs(['Labs', '#/labs'], ['Story bank'])}
       <header class="page-head"><div><span class="eyebrow eyebrow-accent"><span class="dot"></span>Story bank</span><h1>Your behavioral stories, ready to tell</h1>
-        <p class="lead">Every FDE loop has a culture or behavioral round, and the same eight questions come up again and again. Write each answer once in STAR form, then rehearse it out loud in under two minutes. Everything saves in this browser as you type.</p></div>
+        <p class="lead">Every FDE loop has a culture or behavioral round, and the same eight questions come up again and again. Write each answer once in STAR form, then rehearse it out loud in under two minutes. Everything saves in this browser as you type. It is kept only here, and Safari can delete it if you do not use the site for 7 days, so <a href="#/journey">download a backup</a> on the Journey page.</p></div>
         <div class="row"><span class="chip chip-accent" id="storyCount">${done}/${storyPrompts.length} complete</span><button class="btn btn-secondary" type="button" data-action="stories-copy">${icon('copy')} Copy all as Markdown</button></div></header>
       <div class="stack" style="--stack:16px">
         ${storyPrompts.map((p, i) => `
@@ -1853,18 +1894,31 @@ function storiesMarkdown() {
   return lines.join('\n');
 }
 
+function download(text, filename, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 async function copyMarkdown(text, filename) {
   try {
     await navigator.clipboard.writeText(text);
     toast('Copied as Markdown');
   } catch {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    download(text, filename, 'text/markdown');
     toast('Downloaded as Markdown');
   }
+}
+
+async function restoreBackup(file) {
+  let backup;
+  try { backup = parseBackup(await file.text(), Object.keys(experienceLevels)); } catch (e) { toast(e.message); return; }
+  const from = backup.savedAt ? ` from ${backup.savedAt.toLocaleDateString()}` : '';
+  if (!window.confirm(`Replace all progress in this browser?\n\nNow: ${describeProgress(savedProgress())}.\nBackup${from}: ${describeProgress(backup.progress)}.\n\nThis can't be undone.`)) return;
+  toast(replaceProgress(backup.progress) ? 'Progress restored' : 'Your browser could not save the backup. Nothing was changed.');
+  rerender();
 }
 
 function viewNotFound() {
@@ -1898,6 +1952,16 @@ function adoptRole(roleId) {
 }
 
 const ACTIONS = {
+  'data-download'() {
+    download(makeBackup(savedProgress()), `fde-progress-${todayKey()}.json`, 'application/json');
+    toast('Backup downloaded');
+  },
+  'data-restore'() { document.getElementById('restoreFile').click(); },
+  'data-reset'() {
+    if (!window.confirm(`Delete all progress in this browser?\n\nNow: ${describeProgress(savedProgress())}.\n\nThis can't be undone. Download a backup first if you may want it back.`)) return;
+    toast(replaceProgress({}) ? 'Progress deleted' : 'Your browser could not delete the progress.');
+    rerender();
+  },
   'home-pick'(el) {
     if (state.onboarded) { adoptRole(el.dataset.role); toast('Track switched. Your progress on the other track is saved.'); location.hash = '#/journey'; }
     else { state.onboard = { step: 2, role: el.dataset.role, target: state.target }; location.hash = '#/start'; }
@@ -2097,6 +2161,12 @@ app.addEventListener('keydown', (e) => {
 });
 
 app.addEventListener('change', (e) => {
+  if (e.target.id === 'restoreFile') {
+    const [file] = e.target.files;
+    e.target.value = ''; // so the same file can be chosen again
+    if (file) restoreBackup(file);
+    return;
+  }
   const crit = e.target.closest('input[data-crit]');
   if (crit) {
     const [pid, cid] = crit.dataset.crit.split(':');

@@ -61,7 +61,7 @@ The page sets a Content-Security-Policy in `index.html`: scripts load only from 
 
 `package.json` uses `overrides` to pin patched versions of two transitive dependencies of markdownlint (`re2js`, `katex`) that `npm audit` flags. Remove them once markdownlint depends on fixed versions — CI runs `npm audit --audit-level=high`.
 
-Progress is stored in your browser's `localStorage`. To start fresh, open the dev tools console and run `localStorage.clear()`.
+Progress is stored in your browser's `localStorage`. To start fresh, use **Reset progress** on the Journey page, or open the dev tools console and run `localStorage.clear()`.
 
 ### Site preview
 
