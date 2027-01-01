@@ -1366,20 +1366,38 @@ function updateResultStatus(id, count, noun) {
   if (status.textContent !== message) status.textContent = message;
 }
 
+// Filter edits update the current history entry without moving focus or adding Back steps.
+function replaceFilterHash(path, entries) {
+  const query = new URLSearchParams(entries.filter(([, value]) => value));
+  history.replaceState(history.state, '', `#${path}${query.size ? `?${query}` : ''}`);
+}
+
+function writeQuestionFilters() {
+  replaceFilterHash('/labs/questions', [
+    ['c', state.qCat === 'All' ? '' : state.qCat],
+    ['level', state.qLevel === 'all' ? '' : state.qLevel],
+    ['search', state.qSearch],
+    ['unpracticed', state.qNotPracticed ? '1' : '']
+  ]);
+}
+
 function viewQuestions(_, params, fromNavigation) {
   const cats = ['All', ...new Set(questionBank.map((q) => q.category))];
   const c = params.get('c');
-  if (fromNavigation && c !== null) {
-    state.qCat = cats.includes(c) ? c : 'All';
-    state.qLevel = 'all';
-    state.qSearch = '';
-    state.qNotPracticed = false;
-  }
-  // A link to one question, such as from a drill, shows only that card and opens it.
+  const level = params.get('level');
+  // A link to one question, such as from a drill, takes precedence over other filters.
   const linked = fromNavigation && questionBank.find((q) => q.id === params.get('q'));
-  if (linked) {
-    state.qSearch = linked.title;
-    state.qNotPracticed = false;
+  if (fromNavigation) {
+    state.qCat = cats.includes(c) ? c : 'All';
+    state.qLevel = QUESTION_LEVELS.includes(level) ? level : 'all';
+    state.qSearch = params.get('search') || '';
+    state.qNotPracticed = params.get('unpracticed') === '1';
+    if (linked) {
+      if (state.qCat !== linked.category) state.qCat = 'All';
+      state.qLevel = 'all';
+      state.qSearch = linked.title;
+      state.qNotPracticed = false;
+    }
   }
   const list = filteredQuestions();
 
@@ -1405,6 +1423,7 @@ function viewQuestions(_, params, fromNavigation) {
       if (linked) app.querySelector(`details[data-qid="${linked.id}"]`)?.setAttribute('open', '');
       document.getElementById('qSearch')?.addEventListener('input', (e) => {
         state.qSearch = e.target.value;
+        writeQuestionFilters();
         updateQuestionResults();
       });
     }
@@ -1525,13 +1544,23 @@ function viewPlaybooks([companyId]) {
 const LEVELS = ['Start', 'Core', 'Deep'];
 const LEVEL_HELP = { Start: 'from zero', Core: 'job-ready', Deep: 'senior+' };
 
+function writeLibraryFilters() {
+  replaceFilterHash('/library', [
+    ['t', state.libTopic === 'all' ? '' : state.libTopic],
+    ['level', state.libLevel === 'all' ? '' : state.libLevel],
+    ['free', state.libFree ? '1' : ''],
+    ['search', state.libSearch]
+  ]);
+}
+
 function viewLibrary(_, params, fromNavigation) {
   const t = params.get('t');
-  if (fromNavigation && t !== null) {
-    state.libTopic = topicById[t] ? t : 'all';
-    state.libSearch = '';
-    state.libLevel = 'all';
-    state.libFree = false;
+  const level = params.get('level');
+  if (fromNavigation) {
+    state.libTopic = Object.hasOwn(topicById, t) ? t : 'all';
+    state.libSearch = params.get('search') || '';
+    state.libLevel = LEVELS.includes(level) ? level : 'all';
+    state.libFree = params.get('free') === '1';
   }
   const readCount = resources.filter((r) => state.readRes[r.id]).length;
   const freeCount = resources.filter((r) => r.free).length;
@@ -1563,6 +1592,7 @@ function viewLibrary(_, params, fromNavigation) {
     after() {
       document.getElementById('libSearch')?.addEventListener('input', (e) => {
         state.libSearch = e.target.value;
+        writeLibraryFilters();
         updateLibraryResults();
       });
     }
@@ -2051,37 +2081,41 @@ const ACTIONS = {
   },
   'q-cat'(el) {
     state.qCat = el.dataset.cat;
-    history.replaceState(null, '', '#/labs/questions');
+    writeQuestionFilters();
     app.querySelectorAll('[data-action="q-cat"]').forEach((button) =>
       button.setAttribute('aria-pressed', String(button.dataset.cat === state.qCat)));
     updateQuestionResults();
   },
   'q-level'(el) {
     state.qLevel = el.dataset.level;
+    writeQuestionFilters();
     app.querySelectorAll('[data-action="q-level"]').forEach((button) =>
       button.setAttribute('aria-pressed', String(button.dataset.level === state.qLevel)));
     updateQuestionResults();
   },
   'q-not-practiced'(el) {
     state.qNotPracticed = !state.qNotPracticed;
+    writeQuestionFilters();
     el.setAttribute('aria-pressed', String(state.qNotPracticed));
     updateQuestionResults();
   },
   'lib-topic'(el) {
     state.libTopic = el.dataset.topic;
-    history.replaceState(null, '', '#/library');
+    writeLibraryFilters();
     app.querySelectorAll('[data-action="lib-topic"]').forEach((button) =>
       button.setAttribute('aria-pressed', String(button.dataset.topic === state.libTopic)));
     updateLibraryResults();
   },
   'lib-level'(el) {
     state.libLevel = el.dataset.level;
+    writeLibraryFilters();
     app.querySelectorAll('[data-action="lib-level"]').forEach((button) =>
       button.setAttribute('aria-pressed', String(button.dataset.level === state.libLevel)));
     updateLibraryResults();
   },
   'lib-free'(el) {
     state.libFree = !state.libFree;
+    writeLibraryFilters();
     el.setAttribute('aria-pressed', String(state.libFree));
     updateLibraryResults();
   },
