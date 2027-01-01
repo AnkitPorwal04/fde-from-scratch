@@ -5,6 +5,7 @@ import { simulations } from './data/simulations.js';
 import { caseStudies } from './data/caseStudies.js';
 import { questionBank } from './data/questionBank.js';
 import { QUESTION_LEVELS, levelMatches } from './lib/questions.js';
+import { elapsedSeconds, rehearsalClock, rehearsalResult } from './lib/rehearsal.js';
 import { orientationLessons } from './data/foundations.js';
 import { resources, resourceTopics } from './data/resources.js';
 import { fieldGuides, GUIDES_BASE } from './data/guides.js';
@@ -381,7 +382,10 @@ function render({ fromNavigation = false } = {}) {
   const reopen = routeChanged ? () => {} : keepOpen(app);
   const placeDiagrams = keepDiagramScroll();
 
-  if (routeChanged) stopTicker();
+  if (routeChanged) {
+    stopTicker();
+    if (lastPath === '/labs/stories') resetRehearsals();
+  }
   if (view !== viewStart) state.onboard = null;
   const { title, html, after } = view(match ? match.slice(1) : [], params, fromNavigation);
   app.innerHTML = `<div class="${routeChanged ? 'view' : ''}">${html}</div>`;
@@ -1864,6 +1868,63 @@ function drillMarkdown(id) {
 
 /* ---------- Story bank ---------- */
 const storyComplete = (p) => starFields.every((f) => (state.stories[p.id]?.[f.id] || '').trim().length >= 15);
+// One clock at a time; elapsed results are session-only, never part of progress or backups.
+let rehearsal = null;
+let rehearsalTicker = null;
+const rehearsalResults = new Map();
+
+const isRehearsing = (id) => rehearsal?.id === id;
+const rehearsalElapsed = (id) => isRehearsing(id)
+  ? elapsedSeconds(rehearsal.startedAt, Date.now())
+  : rehearsalResults.get(id) ?? 0;
+
+function paintRehearsalClock(id) {
+  const clock = document.getElementById(`rehearsal-clock-${id}`);
+  const text = rehearsalClock(rehearsalElapsed(id));
+  if (clock && clock.textContent !== text) clock.textContent = text;
+}
+
+function updateRehearsal(p) {
+  const section = document.getElementById(`story-${p.id}`);
+  if (!section) return;
+  const button = section.querySelector('[data-action="story-rehearse"]');
+  const label = isRehearsing(p.id) ? 'Stop' : 'Rehearse';
+  button.textContent = label;
+  button.setAttribute('aria-label', `${label} ${p.title}`);
+  button.disabled = !storyComplete(p);
+  const result = section.querySelector('[data-rehearsal-result]');
+  const text = rehearsalResults.has(p.id) ? rehearsalResult(rehearsalResults.get(p.id)) : '';
+  if (result.textContent !== text) result.textContent = text; // announce only the stopped result
+  paintRehearsalClock(p.id);
+}
+
+function stopRehearsal() {
+  if (!rehearsal) return;
+  const { id } = rehearsal;
+  rehearsalResults.set(id, rehearsalElapsed(id));
+  clearInterval(rehearsalTicker);
+  rehearsalTicker = null;
+  rehearsal = null;
+  updateRehearsal(storyPrompts.find((p) => p.id === id));
+}
+
+function resetRehearsals() {
+  clearInterval(rehearsalTicker);
+  rehearsalTicker = null;
+  rehearsal = null;
+  rehearsalResults.clear();
+}
+
+function toggleRehearsal(id) {
+  const p = storyPrompts.find((story) => story.id === id);
+  if (!p || !storyComplete(p)) return;
+  if (isRehearsing(id)) { stopRehearsal(); return; }
+  stopRehearsal();
+  rehearsalResults.delete(id);
+  rehearsal = { id, startedAt: Date.now() };
+  updateRehearsal(p);
+  rehearsalTicker = setInterval(() => paintRehearsalClock(id), 1000);
+}
 
 function viewStories() {
   const done = storyPrompts.filter(storyComplete).length;
@@ -1879,6 +1940,11 @@ function viewStories() {
             <div class="spread"><h2 class="drill-phase-title"><span class="step-n">${pad(i + 1)}</span> ${esc(p.title)}</h2><span class="chip ${storyComplete(p) ? 'chip-accent' : ''}" data-story-status="${p.id}">${storyComplete(p) ? 'Complete' : 'Draft'}</span></div>
             <p class="mt-8"><strong>"${esc(p.prompt)}"</strong></p>
             <p class="muted" style="font-size:14px">Likely follow-up: ${esc(p.probe)}</p>
+            <div class="row mt-16">
+              <button class="btn btn-secondary" type="button" data-action="story-rehearse" data-id="${p.id}" data-key="rehearsal-${p.id}" aria-label="${isRehearsing(p.id) ? 'Stop' : 'Rehearse'} ${esc(p.title)}" ${storyComplete(p) ? '' : 'disabled'}>${isRehearsing(p.id) ? 'Stop' : 'Rehearse'}</button>
+              <span class="mono rehearsal-clock" id="rehearsal-clock-${p.id}" role="timer" aria-live="off" aria-label="Clock for ${esc(p.title)}">${rehearsalClock(rehearsalElapsed(p.id))}</span>
+              <span class="muted" role="status" data-rehearsal-result>${rehearsalResults.has(p.id) ? esc(rehearsalResult(rehearsalResults.get(p.id))) : ''}</span>
+            </div>
             <div class="star-grid mt-16">
               ${starFields.map((f) => `
                 <label class="star-field"><span class="star-label">${f.label}</span><span class="star-help">${esc(f.help)}</span>
@@ -2132,6 +2198,7 @@ const ACTIONS = {
     ds.notes = {}; ds.rubric = {}; persist('fde_drills', 'drills');
     delete state.revealTwist[el.dataset.id]; rerender();
   },
+  'story-rehearse'(el) { toggleRehearsal(el.dataset.id); },
   'stories-copy'() { copyMarkdown(storiesMarkdown(), 'fde-story-bank.md'); },
   'set-target'(el) {
     state.target = state.target === el.dataset.id ? null : el.dataset.id; persist('fde_target', 'target');
@@ -2239,6 +2306,8 @@ app.addEventListener('input', (e) => {
     saveSoon('fde_stories', 'stories');
     const p = storyPrompts.find((x) => x.id === sid);
     const complete = storyComplete(p);
+    if (!complete && isRehearsing(sid)) stopRehearsal();
+    updateRehearsal(p);
     const chip = app.querySelector(`[data-story-status="${sid}"]`);
     if (chip) { chip.textContent = complete ? 'Complete' : 'Draft'; chip.classList.toggle('chip-accent', complete); }
     const count = document.getElementById('storyCount');
@@ -2255,7 +2324,13 @@ app.addEventListener('input', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && state.drillTimer?.startedAt) saveDrillTimer();
 });
-window.addEventListener('pagehide', stopTicker);
+window.addEventListener('pagehide', () => {
+  stopTicker();
+  if (lastPath === '/labs/stories') {
+    resetRehearsals();
+    storyPrompts.forEach(updateRehearsal); // a restored page must not display a running clock
+  }
+});
 // If the browser restores this document from its history cache, repaint the paused clock.
 window.addEventListener('pageshow', (e) => {
   if (e.persisted && document.getElementById('drillClock')) rerender();
